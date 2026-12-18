@@ -689,7 +689,7 @@ jobs:
                           val inn = inner(fx, fy, rr, true, 0.5f, 0.75f)
                           if (inn < 0.8f) continue
                           val rg = ring(fx, fy, rr, true, 1.3f)
-                          if (rg > 0.35f || ring(fx, fy, rr, false, 1.5f) < 0.4f) continue
+                          if (rg > 0.35f || ring(fx, fy, rr, false, 1.5f) < 0.15f) continue
                           val sc = inn - rg
                           if (sc >= bestSc - 0.001f) {
                               bestSc = sc
