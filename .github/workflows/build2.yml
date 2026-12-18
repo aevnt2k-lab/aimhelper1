@@ -1,0 +1,1057 @@
+name: Build Aim Helper APK v2
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Generate project files
+        run: |
+          mkdir -p app/src/main/java/com/example/aimhelper
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "AimHelper"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.aimhelper"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.aimhelper"
+                  minSdk = 30
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:label="Aim Helper"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaProjection" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/aimhelper/MainActivity.kt <<'EOF'
+          package com.example.aimhelper
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.media.projection.MediaProjectionManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+              private val reqCapture = 42
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                  }
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.gravity = Gravity.CENTER
+                  root.setPadding(48, 48, 48, 48)
+
+                  val info = TextView(this)
+                  info.textSize = 16f
+                  info.text = "1. Tap Start and allow the two permissions.\n" +
+                      "2. When asked what to record, choose ENTIRE SCREEN.\n" +
+                      "3. Open 8 Ball Pool in landscape and start a bot match.\n" +
+                      "4. Aim at a ball. Green = potted, orange = blocked, yellow = ball path.\n"
+                  root.addView(info)
+
+                  val start = Button(this)
+                  start.text = "Start aim overlay"
+                  start.setOnClickListener { startFlow() }
+                  root.addView(start)
+
+                  val stop = Button(this)
+                  stop.text = "Stop"
+                  stop.setOnClickListener { stopService(Intent(this, OverlayService::class.java)) }
+                  root.addView(stop)
+
+                  setContentView(root)
+              }
+
+              private fun startFlow() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Allow 'Display over other apps', go back, tap Start again", Toast.LENGTH_LONG).show()
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+                      return
+                  }
+                  val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  startActivityForResult(mpm.createScreenCaptureIntent(), reqCapture)
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == reqCapture && resultCode == RESULT_OK && data != null) {
+                      val i = Intent(this, OverlayService::class.java)
+                      i.putExtra("code", resultCode)
+                      i.putExtra("data", data)
+                      startForegroundService(i)
+                      Toast.makeText(this, "Running. Open 8 Ball Pool now.", Toast.LENGTH_LONG).show()
+                      moveTaskToBack(true)
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/aimhelper/OverlayView.kt <<'EOF'
+          package com.example.aimhelper
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.view.View
+
+          class OverlayView(ctx: Context) : View(ctx) {
+              private var res: Result? = null
+              private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+              fun setResult(r: Result?) {
+                  res = r
+                  invalidate()
+              }
+
+              private fun colorFor(kind: Int): Int {
+                  return when (kind) {
+                      0 -> Color.rgb(0, 229, 255)
+                      1 -> Color.rgb(255, 214, 0)
+                      2 -> Color.rgb(0, 255, 100)
+                      else -> Color.rgb(255, 120, 0)
+                  }
+              }
+
+              override fun onDraw(c: Canvas) {
+                  val r = res ?: return
+                  p.style = Paint.Style.FILL
+                  p.color = Color.rgb(255, 214, 0)
+                  p.textSize = 34f
+                  c.drawText(r.status, 30f, 60f, p)
+                  if (r.w <= 0 || r.h <= 0 || width <= 0 || height <= 0) return
+                  val sx = width.toFloat() / r.w
+                  val sy = height.toFloat() / r.h
+                  p.style = Paint.Style.STROKE
+                  p.strokeCap = Paint.Cap.ROUND
+                  for (s in r.segs) {
+                      p.color = colorFor(s.kind)
+                      p.strokeWidth = if (s.kind == 2) 9f else 6f
+                      c.drawLine(s.x1 * sx, s.y1 * sy, s.x2 * sx, s.y2 * sy, p)
+                  }
+                  p.strokeWidth = 5f
+                  for (ci in r.circs) {
+                      p.color = colorFor(ci.kind)
+                      c.drawCircle(ci.x * sx, ci.y * sy, ci.r * sx, p)
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/aimhelper/OverlayService.kt <<'EOF'
+          package com.example.aimhelper
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.Service
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.PixelFormat
+          import android.hardware.display.DisplayManager
+          import android.hardware.display.VirtualDisplay
+          import android.media.ImageReader
+          import android.media.projection.MediaProjection
+          import android.media.projection.MediaProjectionManager
+          import android.os.Handler
+          import android.os.HandlerThread
+          import android.os.IBinder
+          import android.util.DisplayMetrics
+          import android.view.Display
+          import android.view.WindowManager
+
+          class OverlayService : Service() {
+              private var projection: MediaProjection? = null
+              private var vdisplay: VirtualDisplay? = null
+              private var reader: ImageReader? = null
+              private var thread: HandlerThread? = null
+              private var handler: Handler? = null
+              private var overlay: OverlayView? = null
+              private var wm: WindowManager? = null
+              private var capW = 0
+              private var capH = 0
+              private var running = false
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent == null) {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  startAsForeground()
+                  val code = intent.getIntExtra("code", 0)
+                  @Suppress("DEPRECATION")
+                  val data = intent.getParcelableExtra<Intent>("data")
+                  if (data == null) {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  if (running) cleanup()
+
+                  val mpm = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                  val proj = mpm.getMediaProjection(code, data)
+                  projection = proj
+
+                  val t = HandlerThread("aim-analyzer")
+                  t.start()
+                  thread = t
+                  val h = Handler(t.looper)
+                  handler = h
+
+                  proj.registerCallback(object : MediaProjection.Callback() {
+                      override fun onStop() {
+                          stopSelf()
+                      }
+                  }, h)
+
+                  val manager = getSystemService(WINDOW_SERVICE) as WindowManager
+                  wm = manager
+                  val view = OverlayView(this)
+                  overlay = view
+                  val lp = WindowManager.LayoutParams(
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.MATCH_PARENT,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                          WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                  manager.addView(view, lp)
+                  running = true
+                  h.post { setupCapture() }
+                  return START_NOT_STICKY
+              }
+
+              private fun startAsForeground() {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel("aim", "Aim Helper", NotificationManager.IMPORTANCE_LOW)
+                  )
+                  val n = Notification.Builder(this, "aim")
+                      .setContentTitle("Aim Helper is running")
+                      .setContentText("Open the app and tap Stop to quit")
+                      .setSmallIcon(android.R.drawable.ic_menu_compass)
+                      .build()
+                  startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+              }
+
+              private fun realSize(): IntArray {
+                  val dm = DisplayMetrics()
+                  val dmgr = getSystemService(DISPLAY_SERVICE) as DisplayManager
+                  val d = dmgr.getDisplay(Display.DEFAULT_DISPLAY)
+                  @Suppress("DEPRECATION")
+                  d.getRealMetrics(dm)
+                  return intArrayOf(dm.widthPixels, dm.heightPixels, dm.densityDpi)
+              }
+
+              private fun setupCapture() {
+                  val proj = projection ?: return
+                  val rs = realSize()
+                  val w = rs[0]
+                  val h = rs[1]
+                  val dpi = rs[2]
+                  val old = reader
+                  val nr = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+                  nr.setOnImageAvailableListener({ r -> onFrame(r) }, handler)
+                  reader = nr
+                  capW = w
+                  capH = h
+                  val vd = vdisplay
+                  if (vd == null) {
+                      vdisplay = proj.createVirtualDisplay(
+                          "aim", w, h, dpi,
+                          DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                          nr.surface, null, handler
+                      )
+                  } else {
+                      vd.resize(w, h, dpi)
+                      vd.surface = nr.surface
+                  }
+                  old?.close()
+              }
+
+              private fun onFrame(r: ImageReader) {
+                  val img = try {
+                      r.acquireLatestImage()
+                  } catch (e: Exception) {
+                      null
+                  }
+                  if (img == null) return
+                  var res: Result? = null
+                  var resize = false
+                  try {
+                      val rs = realSize()
+                      if (rs[0] != capW || rs[1] != capH) {
+                          resize = true
+                      } else {
+                          val pl = img.planes[0]
+                          res = Analyzer.analyze(pl.buffer, img.width, img.height, pl.rowStride, pl.pixelStride)
+                      }
+                  } catch (e: Exception) {
+                      res = Result(1, 1, emptyList(), emptyList(), "Error: " + e.javaClass.simpleName)
+                  } finally {
+                      img.close()
+                  }
+                  if (resize) {
+                      setupCapture()
+                      return
+                  }
+                  val out = res ?: return
+                  overlay?.post { overlay?.setResult(out) }
+              }
+
+              private fun cleanup() {
+                  running = false
+                  try {
+                      val v = overlay
+                      if (v != null) wm?.removeView(v)
+                  } catch (e: Exception) {
+                  }
+                  overlay = null
+                  try {
+                      vdisplay?.release()
+                  } catch (e: Exception) {
+                  }
+                  vdisplay = null
+                  try {
+                      reader?.close()
+                  } catch (e: Exception) {
+                  }
+                  reader = null
+                  try {
+                      projection?.stop()
+                  } catch (e: Exception) {
+                  }
+                  projection = null
+                  thread?.quitSafely()
+                  thread = null
+              }
+
+              override fun onDestroy() {
+                  cleanup()
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/aimhelper/Analyzer.kt <<'EOF'
+          package com.example.aimhelper
+
+          import android.graphics.Color
+          import java.nio.ByteBuffer
+          import kotlin.math.PI
+          import kotlin.math.abs
+          import kotlin.math.atan2
+          import kotlin.math.ceil
+          import kotlin.math.cos
+          import kotlin.math.floor
+          import kotlin.math.hypot
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.roundToInt
+          import kotlin.math.sin
+          import kotlin.math.sqrt
+
+          // kind: 0 = cue ball path, 1 = object ball path, 2 = potted, 3 = blocked
+          class Seg(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val kind: Int)
+          class Circ(val x: Float, val y: Float, val r: Float, val kind: Int)
+          class Result(val w: Int, val h: Int, val segs: List<Seg>, val circs: List<Circ>, val status: String)
+          class Cand(val x: Float, val y: Float, val sc: Float)
+          class Hit(val t: Float, val idx: Int)
+
+          object Analyzer {
+              // Pocket capture size in ball radii. Raise if pots are missed, lower if too generous.
+              private const val CORNER_K = 2.0f
+              private const val SIDE_K = 1.5f
+
+              private val hsv = FloatArray(3)
+
+              private fun axisT(p: Float, d: Float, lo: Float, hi: Float): Float {
+                  return if (d > 1e-6f) (hi - p) / d else if (d < -1e-6f) (lo - p) / d else Float.MAX_VALUE
+              }
+
+              private fun hitBall(
+                  px: Float, py: Float, dx: Float, dy: Float,
+                  bx: FloatArray, by: FloatArray, skip: Int, dd: Float
+              ): Hit? {
+                  var bt = Float.MAX_VALUE
+                  var bi = -1
+                  for (i in bx.indices) {
+                      if (i == skip) continue
+                      val fx = px - bx[i]
+                      val fy = py - by[i]
+                      val b = fx * dx + fy * dy
+                      val c = fx * fx + fy * fy - dd * dd
+                      val disc = b * b - c
+                      if (disc < 0f) continue
+                      val t = -b - sqrt(disc)
+                      if (t > 0.01f && t < bt) {
+                          bt = t
+                          bi = i
+                      }
+                  }
+                  return if (bi >= 0) Hit(bt, bi) else null
+              }
+
+              // A ball goes in if its centre line passes close to a pocket centre and
+              // the cushion hit point is near that pocket.
+              private fun pocketHit(
+                  ox: Float, oy: Float, dx: Float, dy: Float, tw: Float, tLimit: Float,
+                  pk: Array<FloatArray>, pr: FloatArray, wr: Float
+              ): Int {
+                  var best = -1
+                  var bt = Float.MAX_VALUE
+                  val wx = ox + dx * tw
+                  val wy = oy + dy * tw
+                  for (i in pk.indices) {
+                      val tf = (pk[i][0] - ox) * dx + (pk[i][1] - oy) * dy
+                      if (tf <= 0f || tf >= tLimit) continue
+                      val qx = ox + dx * tf
+                      val qy = oy + dy * tf
+                      if (hypot(pk[i][0] - qx, pk[i][1] - qy) < pr[i] &&
+                          hypot(pk[i][0] - wx, pk[i][1] - wy) < wr && tf < bt
+                      ) {
+                          bt = tf
+                          best = i
+                      }
+                  }
+                  return best
+              }
+
+              fun analyze(buf: ByteBuffer, W: Int, H: Int, rowStride: Int, pixStride: Int): Result {
+                  val s = max(1, (W + 999) / 1000)
+                  val pw = W / s
+                  val ph = H / s
+                  fun empty(msg: String) = Result(pw, ph, emptyList(), emptyList(), msg)
+                  if (pw < 100 || ph < 100) return empty("Screen too small")
+
+                  fun loadHsv(x: Int, y: Int) {
+                      val o = (y * s) * rowStride + (x * s) * pixStride
+                      Color.RGBToHSV(
+                          buf.get(o).toInt() and 0xFF,
+                          buf.get(o + 1).toInt() and 0xFF,
+                          buf.get(o + 2).toInt() and 0xFF,
+                          hsv
+                      )
+                  }
+                  fun hd(a: Float, b: Int): Float {
+                      val d = abs(a - b)
+                      return if (d > 180f) 360f - d else d
+                  }
+
+                  // ---- 1. find the cloth colour (most common saturated hue in the centre)
+                  val x0 = pw * 3 / 10
+                  val x1 = pw * 7 / 10
+                  val y0 = ph * 3 / 10
+                  val y1 = ph * 7 / 10
+                  val hueHist = FloatArray(360)
+                  for (y in y0 until y1) for (x in x0 until x1) {
+                      loadHsv(x, y)
+                      if (hsv[1] >= 0.3f && hsv[2] >= 0.25f) {
+                          hueHist[hsv[0].toInt() % 360] += 1f
+                      }
+                  }
+                  var bestH = 0
+                  var bestSum = 0f
+                  for (h in 0 until 360) {
+                      var sum = 0f
+                      for (d in -8..8) sum += hueHist[(h + d + 360) % 360]
+                      if (sum > bestSum) {
+                          bestSum = sum
+                          bestH = h
+                      }
+                  }
+                  if (bestSum < 200f) return empty("Table not found")
+                  var sSum = 0f
+                  var sCnt = 0
+                  for (y in y0 until y1) for (x in x0 until x1) {
+                      loadHsv(x, y)
+                      if (hsv[1] >= 0.3f && hsv[2] >= 0.25f && hd(hsv[0], bestH) <= 15f) {
+                          sSum += hsv[1]
+                          sCnt++
+                      }
+                  }
+                  val s0 = if (sCnt > 0) sSum / sCnt else 0.5f
+
+                  // ---- 2. masks: cloth, white-ish (cue ball), pure white (aim line)
+                  val cloth = BooleanArray(pw * ph)
+                  val white = BooleanArray(pw * ph)
+                  val pure = BooleanArray(pw * ph)
+                  val colCnt = IntArray(pw)
+                  val rowCnt = IntArray(ph)
+                  for (y in 0 until ph) {
+                      for (x in 0 until pw) {
+                          loadHsv(x, y)
+                          val i = y * pw + x
+                          val v = hsv[2]
+                          val sat = hsv[1]
+                          if (v >= 0.72f && sat <= 0.30f) {
+                              white[i] = true
+                              if (v >= 0.93f && sat <= 0.10f) pure[i] = true
+                          } else if (v >= 0.45f && sat >= 0.5f * s0 && hd(hsv[0], bestH) <= 22f) {
+                              cloth[i] = true
+                              colCnt[x]++
+                              rowCnt[y]++
+                          }
+                      }
+                  }
+                  val maxCol = colCnt.maxOrNull() ?: 0
+                  val maxRow = rowCnt.maxOrNull() ?: 0
+                  var left = 0
+                  while (left < pw - 1 && colCnt[left] < 0.3f * maxCol) left++
+                  var right = pw - 1
+                  while (right > 0 && colCnt[right] < 0.3f * maxCol) right--
+                  var top = 0
+                  while (top < ph - 1 && rowCnt[top] < 0.3f * maxRow) top++
+                  var bottom = ph - 1
+                  while (bottom > 0 && rowCnt[bottom] < 0.3f * maxRow) bottom--
+                  val clothW = (right - left).toFloat()
+                  val clothH = (bottom - top).toFloat()
+                  if (clothW < pw * 0.3f || clothH < ph * 0.2f) return empty("Table not found")
+                  if (clothW < clothH) return empty("Rotate to landscape")
+                  val br = clothW / 70f
+
+                  fun isWhite(x: Float, y: Float): Boolean {
+                      val xi = x.roundToInt()
+                      val yi = y.roundToInt()
+                      return xi >= 0 && yi >= 0 && xi < pw && yi < ph && white[yi * pw + xi]
+                  }
+                  fun isPure(x: Float, y: Float): Boolean {
+                      val xi = x.roundToInt()
+                      val yi = y.roundToInt()
+                      return xi >= 0 && yi >= 0 && xi < pw && yi < ph && pure[yi * pw + xi]
+                  }
+                  fun isCloth(x: Float, y: Float): Boolean {
+                      val xi = x.roundToInt()
+                      val yi = y.roundToInt()
+                      return xi >= 0 && yi >= 0 && xi < pw && yi < ph && cloth[yi * pw + xi]
+                  }
+                  val ca = FloatArray(12) { cos(it * 2f * PI.toFloat() / 12f) }
+                  val sa = FloatArray(12) { sin(it * 2f * PI.toFloat() / 12f) }
+
+                  fun inner(cx: Float, cy: Float, r: Float, w: Boolean, f1: Float, f2: Float): Float {
+                      var n = 0
+                      var t = 1
+                      if (if (w) isWhite(cx, cy) else !isCloth(cx, cy)) n++
+                      for (k in 0 until 12) {
+                          t += 2
+                          val ax1 = cx + ca[k] * f1 * r
+                          val ay1 = cy + sa[k] * f1 * r
+                          val ax2 = cx + ca[k] * f2 * r
+                          val ay2 = cy + sa[k] * f2 * r
+                          if (if (w) isWhite(ax1, ay1) else !isCloth(ax1, ay1)) n++
+                          if (if (w) isWhite(ax2, ay2) else !isCloth(ax2, ay2)) n++
+                      }
+                      return n.toFloat() / t
+                  }
+                  fun ring(cx: Float, cy: Float, r: Float, w: Boolean, f: Float): Float {
+                      var n = 0
+                      for (k in 0 until 12) {
+                          val ax = cx + ca[k] * f * r
+                          val ay = cy + sa[k] * f * r
+                          if (if (w) isWhite(ax, ay) else isCloth(ax, ay)) n++
+                      }
+                      return n / 12f
+                  }
+                  fun refine(cx: Float, cy: Float, r: Float): FloatArray {
+                      var sx = 0f
+                      var sy = 0f
+                      var n = 0
+                      val xa = floor(cx - r).toInt()
+                      val xb = ceil(cx + r).toInt()
+                      val ya = floor(cy - r).toInt()
+                      val yb = ceil(cy + r).toInt()
+                      for (yy in ya..yb) for (xx in xa..xb) {
+                          if (xx < 0 || yy < 0 || xx >= pw || yy >= ph) continue
+                          val ddx = xx - cx
+                          val ddy = yy - cy
+                          if (ddx * ddx + ddy * ddy > r * r) continue
+                          if (!cloth[yy * pw + xx]) {
+                              sx += xx.toFloat()
+                              sy += yy.toFloat()
+                              n++
+                          }
+                      }
+                      return if (n > 3) floatArrayOf(sx / n, sy / n) else floatArrayOf(cx, cy)
+                  }
+
+                  // ---- 3. find the aim line: longest straight run of pure white (Hough transform)
+                  var np = 0
+                  for (y in top..bottom) for (x in left..right) {
+                      if (pure[y * pw + x]) np++
+                  }
+                  if (np < 40) return empty("No aim line (white px: " + np + ")")
+                  val xsA = IntArray(np)
+                  val ysA = IntArray(np)
+                  var q = 0
+                  for (y in top..bottom) for (x in left..right) {
+                      if (pure[y * pw + x]) {
+                          xsA[q] = x
+                          ysA[q] = y
+                          q++
+                      }
+                  }
+                  val diag = hypot(pw.toFloat(), ph.toFloat()).toInt() + 2
+                  val rhoN = 2 * diag + 1
+                  val acc = IntArray(180 * rhoN)
+                  val cosT = FloatArray(180) { cos(it * PI.toFloat() / 180f) }
+                  val sinT = FloatArray(180) { sin(it * PI.toFloat() / 180f) }
+                  for (i in 0 until np) {
+                      val fx = xsA[i].toFloat()
+                      val fy = ysA[i].toFloat()
+                      for (a in 0 until 180) {
+                          val rho = (fx * cosT[a] + fy * sinT[a]).roundToInt() + diag
+                          acc[a * rhoN + rho]++
+                      }
+                  }
+                  var bestA = 0
+                  var bestR = 0
+                  var bestV = 0
+                  for (a in 0 until 180) {
+                      for (r in 1 until rhoN - 1) {
+                          val v = acc[a * rhoN + r - 1] + acc[a * rhoN + r] + acc[a * rhoN + r + 1]
+                          if (v > bestV) {
+                              bestV = v
+                              bestA = a
+                              bestR = r
+                          }
+                      }
+                  }
+                  if (bestV < 40) return empty("No aim line (weak: " + bestV + ")")
+
+                  // refine the line with a least-squares fit of the pixels close to it
+                  var nxl = cosT[bestA]
+                  var nyl = sinT[bestA]
+                  var rho = (bestR - diag).toFloat()
+                  var mx = 0f
+                  var my = 0f
+                  var ux = -nyl
+                  var uy = nxl
+                  for (iter in 0 until 3) {
+                      var n = 0
+                      var sx = 0f
+                      var sy = 0f
+                      for (i in 0 until np) {
+                          val d = abs(xsA[i] * nxl + ysA[i] * nyl - rho)
+                          if (d <= 2f) {
+                              n++
+                              sx += xsA[i].toFloat()
+                              sy += ysA[i].toFloat()
+                          }
+                      }
+                      if (n < 10) return empty("No aim line")
+                      mx = sx / n
+                      my = sy / n
+                      var sxx = 0f
+                      var sxy = 0f
+                      var syy = 0f
+                      for (i in 0 until np) {
+                          val d = abs(xsA[i] * nxl + ysA[i] * nyl - rho)
+                          if (d <= 2f) {
+                              val ddx = xsA[i] - mx
+                              val ddy = ysA[i] - my
+                              sxx += ddx * ddx
+                              sxy += ddx * ddy
+                              syy += ddy * ddy
+                          }
+                      }
+                      val ang = 0.5f * atan2(2f * sxy, sxx - syy)
+                      ux = cos(ang)
+                      uy = sin(ang)
+                      nxl = -uy
+                      nyl = ux
+                      rho = mx * nxl + my * nyl
+                  }
+
+                  // longest solid run along the line (the cue stick behind the ball has gaps)
+                  val tl = FloatArray(np)
+                  var m = 0
+                  for (i in 0 until np) {
+                      val d = abs(xsA[i] * nxl + ysA[i] * nyl - rho)
+                      if (d <= 2f) {
+                          tl[m] = (xsA[i] - mx) * ux + (ysA[i] - my) * uy
+                          m++
+                      }
+                  }
+                  val ts = tl.copyOf(m)
+                  ts.sort()
+                  var runStart = 0
+                  var bestLen = -1f
+                  var tMin = 0f
+                  var tMax = 0f
+                  for (i in 1..m) {
+                      if (i == m || ts[i] - ts[i - 1] > 4f) {
+                          val len = ts[i - 1] - ts[runStart]
+                          if (len > bestLen) {
+                              bestLen = len
+                              tMin = ts[runStart]
+                              tMax = ts[i - 1]
+                          }
+                          runStart = i
+                      }
+                  }
+                  if (bestLen < 3f * br) return empty("No aim line (short)")
+                  val ax = mx + ux * tMin
+                  val ay = my + uy * tMin
+                  val bx2 = mx + ux * tMax
+                  val by2 = my + uy * tMax
+
+                  // ---- 4. which end is the cue ball? The far end has a hollow white ring.
+                  fun ringPure(ex: Float, ey: Float): Float {
+                      var n = 0
+                      var t = 0
+                      for (k in 0 until 12) {
+                          if (abs(ca[k] * ux + sa[k] * uy) > 0.85f) continue
+                          t++
+                          var f = 0.8f
+                          while (f <= 1.31f) {
+                              if (isPure(ex + ca[k] * f * br, ey + sa[k] * f * br)) {
+                                  n++
+                                  break
+                              }
+                              f += 0.1f
+                          }
+                      }
+                      return if (t > 0) n.toFloat() / t else 0f
+                  }
+                  fun whiteInner(ex: Float, ey: Float, ox: Float, oy: Float): Float {
+                      var best = 0f
+                      var off = -0.3f * br
+                      while (off <= 1.25f * br) {
+                          val cx = ex + ox * off
+                          val cy = ey + oy * off
+                          best = max(best, inner(cx, cy, br, true, 0.4f, 0.7f))
+                          off += 1f
+                      }
+                      return best
+                  }
+                  val scoreA = whiteInner(ax, ay, -ux, -uy) - ringPure(ax, ay)
+                  val scoreB = whiteInner(bx2, by2, ux, uy) - ringPure(bx2, by2)
+                  val cueIsA = scoreA >= scoreB
+                  val ex = if (cueIsA) ax else bx2
+                  val ey = if (cueIsA) ay else by2
+                  val fx2 = if (cueIsA) bx2 else ax
+                  val fy2 = if (cueIsA) by2 else ay
+                  val ox = if (cueIsA) -ux else ux
+                  val oy = if (cueIsA) -uy else uy
+
+                  // exact cue ball centre: best white disc along the line, just behind the line's end
+                  val locS = ArrayList<Float>()
+                  val locX = ArrayList<Float>()
+                  val locY = ArrayList<Float>()
+                  var off2 = -0.3f * br
+                  while (off2 <= 2.1f * br) {
+                      val cx = ex + ox * off2
+                      val cy = ey + oy * off2
+                      for (fr in floatArrayOf(0.85f, 1.0f, 1.15f)) {
+                          val r = br * fr
+                          locS.add(inner(cx, cy, r, true, 0.4f, 0.7f) + ring(cx, cy, r, false, 1.4f))
+                          locX.add(cx)
+                          locY.add(cy)
+                      }
+                      off2 += 1f
+                  }
+                  var locMax = -1f
+                  for (v in locS) if (v > locMax) locMax = v
+                  var sumLX = 0f
+                  var sumLY = 0f
+                  var cntL = 0
+                  for (i in locS.indices) {
+                      if (locS[i] >= locMax - 0.05f) {
+                          sumLX += locX[i]
+                          sumLY += locY[i]
+                          cntL++
+                      }
+                  }
+                  if (cntL == 0 || locMax < 0.9f) {
+                      return Result(pw, ph, emptyList(), emptyList(), "Aim line found, cue ball not located")
+                  }
+                  val tt = (sumLX / cntL - mx) * ux + (sumLY / cntL - my) * uy
+                  val cx = mx + ux * tt
+                  val cy = my + uy * tt
+                  var dx = fx2 - ex
+                  var dy = fy2 - ey
+                  val dl = hypot(dx, dy)
+                  if (dl < 1e-3f) return empty("No aim line")
+                  dx /= dl
+                  dy /= dl
+
+                  // ---- 5. pockets
+                  val L = left.toFloat()
+                  val Rt = right.toFloat()
+                  val T = top.toFloat()
+                  val B = bottom.toFloat()
+                  val mid = (L + Rt) / 2f
+                  val pk = arrayOf(
+                      floatArrayOf(L, T), floatArrayOf(Rt, T),
+                      floatArrayOf(L, B), floatArrayOf(Rt, B),
+                      floatArrayOf(mid, T - 0.5f * br), floatArrayOf(mid, B + 0.3f * br)
+                  )
+                  val pkR = FloatArray(6) { if (it < 4) CORNER_K * br else SIDE_K * br }
+
+                  // ---- 6. object balls: non-cloth discs surrounded by cloth
+                  val cands = ArrayList<Cand>()
+                  val st = max(1, (br / 3f).roundToInt())
+                  val ylo = (top + 0.6f * br).toInt()
+                  val yhi = (bottom - 0.6f * br).toInt()
+                  val xlo = (left + 0.6f * br).toInt()
+                  val xhi = (right - 0.6f * br).toInt()
+                  var yy = ylo
+                  while (yy <= yhi) {
+                      var xx = xlo
+                      while (xx <= xhi) {
+                          val gx = xx.toFloat()
+                          val gy = yy.toFloat()
+                          var ok = hypot(gx - cx, gy - cy) > 2.2f * br
+                          if (ok) {
+                              for (i in 0 until 6) {
+                                  val ex2 = if (i < 4) 2.6f * br else 2.0f * br
+                                  if (hypot(gx - pk[i][0], gy - pk[i][1]) < ex2) ok = false
+                              }
+                          }
+                          if (ok) {
+                              val inn = inner(gx, gy, br, false, 0.5f, 0.8f)
+                              if (inn >= 0.85f) {
+                                  val rg = ring(gx, gy, br, false, 1.35f)
+                                  if (rg >= 0.25f) cands.add(Cand(gx, gy, inn + rg))
+                              }
+                          }
+                          xx += st
+                      }
+                      yy += st
+                  }
+                  cands.sortByDescending { it.sc }
+                  val bxL = ArrayList<Float>()
+                  val byL = ArrayList<Float>()
+                  for (c in cands) {
+                      if (bxL.size >= 15) break
+                      var far = true
+                      for (j in bxL.indices) {
+                          if (hypot(c.x - bxL[j], c.y - byL[j]) < 1.6f * br) {
+                              far = false
+                              break
+                          }
+                      }
+                      if (far) {
+                          val rf = refine(c.x, c.y, br)
+                          bxL.add(rf[0])
+                          byL.add(rf[1])
+                      }
+                  }
+                  val bxA = bxL.toFloatArray()
+                  val byA = byL.toFloatArray()
+
+                  // ---- 7. simulate the shot
+                  val segs = ArrayList<Seg>()
+                  val circs = ArrayList<Circ>()
+                  val xl = left + 0.018f * clothW + br
+                  val xr = right - 0.015f * clothW - br
+                  val yt = top + 0.037f * clothW + br
+                  val yb = bottom - 0.022f * clothW - br
+                  val wr = 6.5f * br
+                  var px = cx
+                  var py = cy
+                  for (seg in 0 until 3) {
+                      val hb = hitBall(px, py, dx, dy, bxA, byA, -1, 2f * br)
+                      val tx = axisT(px, dx, xl, xr)
+                      val ty = axisT(py, dy, yt, yb)
+                      val tw = max(0f, min(tx, ty))
+                      if (hb != null && hb.t <= tw) {
+                          val gx = px + dx * hb.t
+                          val gy = py + dy * hb.t
+                          if (seg > 0) {
+                              segs.add(Seg(px, py, gx, gy, 0))
+                              circs.add(Circ(gx, gy, br, 0))
+                          }
+                          val tbx = bxA[hb.idx]
+                          val tby = byA[hb.idx]
+                          var nx = tbx - gx
+                          var ny = tby - gy
+                          val nl = hypot(nx, ny)
+                          if (nl > 1e-3f) {
+                              nx /= nl
+                              ny /= nl
+                              // object ball path
+                              var ox2 = tbx
+                              var oy2 = tby
+                              var odx = nx
+                              var ody = ny
+                              for (k in 0 until 3) {
+                                  val hb2 = hitBall(ox2, oy2, odx, ody, bxA, byA, hb.idx, 2f * br)
+                                  val tx2 = axisT(ox2, odx, xl, xr)
+                                  val ty2 = axisT(oy2, ody, yt, yb)
+                                  val tw2 = max(0f, min(tx2, ty2))
+                                  val tLim = if (hb2 != null) hb2.t else Float.MAX_VALUE
+                                  val pid = pocketHit(ox2, oy2, odx, ody, tw2, tLim, pk, pkR, wr)
+                                  if (pid >= 0) {
+                                      segs.add(Seg(ox2, oy2, pk[pid][0], pk[pid][1], 2))
+                                      circs.add(Circ(pk[pid][0], pk[pid][1], pkR[pid], 2))
+                                      break
+                                  }
+                                  val te = if (hb2 != null) min(tw2, hb2.t) else tw2
+                                  val exx = ox2 + odx * te
+                                  val eyy = oy2 + ody * te
+                                  if (hb2 != null && hb2.t <= tw2) {
+                                      segs.add(Seg(ox2, oy2, exx, eyy, 3))
+                                      break
+                                  }
+                                  segs.add(Seg(ox2, oy2, exx, eyy, 1))
+                                  if (tx2 <= ty2) odx = -odx else ody = -ody
+                                  ox2 = exx
+                                  oy2 = eyy
+                              }
+                              // cue ball deflection (no spin)
+                              val dot = dx * nx + dy * ny
+                              val tdx = dx - dot * nx
+                              val tdy = dy - dot * ny
+                              val tlen = hypot(tdx, tdy)
+                              if (tlen > 0.1f) {
+                                  val len = 4f * br * tlen
+                                  segs.add(Seg(gx, gy, gx + tdx / tlen * len, gy + tdy / tlen * len, 0))
+                              }
+                          }
+                          break
+                      } else {
+                          val exx = px + dx * tw
+                          val eyy = py + dy * tw
+                          if (seg > 0) segs.add(Seg(px, py, exx, eyy, 0))
+                          if (tx <= ty) dx = -dx else dy = -dy
+                          px = exx
+                          py = eyy
+                      }
+                  }
+                  return Result(pw, ph, segs, circs, "OK: " + bxA.size + " balls")
+              }
+          }
+          EOF
+
+      - name: Use custom Analyzer.kt if present
+        run: |
+          if [ -f Analyzer.kt ]; then cp Analyzer.kt app/src/main/java/com/example/aimhelper/Analyzer.kt; fi
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Save APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AimHelper-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish release (direct APK download)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk AimHelper.apk
+          gh release create "v2-${{ github.run_number }}" AimHelper.apk --title "Aim Helper v2 build ${{ github.run_number }}" --notes "Debug build"
